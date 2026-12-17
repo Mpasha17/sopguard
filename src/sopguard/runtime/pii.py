@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 
 PATTERNS = {
     "card_number": re.compile(r"(?<![\d-])(?:\d[ -]?){12,18}\d(?![\d-])"),
@@ -28,7 +29,7 @@ def luhn_ok(digits: str) -> bool:
     return total % 10 == 0
 
 
-def detect(text: str, detectors: list[str]) -> list[tuple[str, str]]:
+def detect(text: str, detectors: Sequence[str]) -> list[tuple[str, str]]:
     """Return ``(detector, matched_value)`` pairs."""
     hits: list[tuple[str, str]] = []
     for name in detectors:
@@ -49,3 +50,24 @@ def detect(text: str, detectors: list[str]) -> list[tuple[str, str]]:
 
 def normalize(v: str) -> str:
     return re.sub(r"[^a-z0-9@.]", "", v.lower())
+
+
+REDACT_DETECTORS = ("card_number", "email", "phone")
+
+
+def redact_text(text: str, detectors: tuple[str, ...] | list[str] = REDACT_DETECTORS) -> str:
+    """Replace detected PII with ``[REDACTED:<kind>]`` (used for audit records and logs)."""
+    for name, val in sorted(detect(text, detectors), key=lambda h: -len(h[1])):
+        text = text.replace(val, f"[REDACTED:{name}]")
+    return text
+
+
+def redact(obj: object, detectors: tuple[str, ...] | list[str] = REDACT_DETECTORS) -> object:
+    """Recursively redact strings inside dicts/lists/tuples; other values pass through unchanged."""
+    if isinstance(obj, str):
+        return redact_text(obj, detectors)
+    if isinstance(obj, dict):
+        return {k: redact(v, detectors) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [redact(v, detectors) for v in obj]
+    return obj

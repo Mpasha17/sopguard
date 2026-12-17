@@ -105,15 +105,19 @@ class ForbiddenClaimRule(_MessageRule):
 PIIDetector = Literal["card_number", "email", "phone", "street_address"]
 
 
+def _detectors(*names: PIIDetector) -> list[PIIDetector]:
+    return list(names)
+
+
 class PIIRule(_MessageRule):
     """No personal data in outgoing messages unless the owner is verified or the customer said it first."""
 
     type: Literal["pii"]
-    detectors: list[PIIDetector] = Field(default_factory=lambda: ["card_number", "email", "phone"])
+    detectors: list[PIIDetector] = Field(default_factory=lambda: _detectors("card_number", "email", "phone"))
     sensitive_fields: dict[str, list[str]] = Field(default_factory=dict)  # tool -> result fields holding PII
     owner_field: str = "customer_id"
     allowed_if: str | None = None  # expression with ``owner`` bound, e.g. verified(owner)
-    always_block: list[PIIDetector] = Field(default_factory=lambda: ["card_number"])
+    always_block: list[PIIDetector] = Field(default_factory=lambda: _detectors("card_number"))
     on_violation: Action = Action.STEER
 
     def expressions(self) -> list[str]:

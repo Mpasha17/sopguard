@@ -13,12 +13,15 @@ or :meth:`Session.check_message` *before* it takes effect. The supervisor:
 
 from __future__ import annotations
 
+import logging
 import re
 import threading
 import time
+from collections import OrderedDict
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeout
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from sopguard.llm import LLMError
 from sopguard.policy import expr
@@ -38,33 +41,98 @@ from sopguard.runtime.decision import Action, Decision, StepKind, Violation
 from sopguard.runtime.judge import Judge, triggered
 from sopguard.runtime.state import SessionState
 
+if TYPE_CHECKING:
+    from sopguard.storage import Store
+
 _POOL = ThreadPoolExecutor(max_workers=8, thread_name_prefix="sopguard-judge")
+log = logging.getLogger("sopguard.supervisor")
+
+DecisionListener = Callable[["Decision"], None]
 
 
 class Supervisor:
+    """Owns the compiled policy, the judge, the audit log and the live sessions.
+
+    Sessions live in an in-memory LRU cache (``max_sessions``, idle ``session_ttl_s``). With a ``store`` the task
+    state of every session is also persisted after each step and reloaded on demand, so a restarted process or
+    another worker sharing the database continues the same conversation. ``listeners`` are called with every
+    decision after it is audited (metrics, tracing, notifications); a failing listener is logged, never raised.
+    """
+
     def __init__(
         self,
         policy: Policy,
         judge: Judge | None = None,
         audit: AuditLog | None = None,
         use_judge: bool = True,
+        *,
+        store: Store | None = None,
+        max_sessions: int = 10_000,
+        session_ttl_s: float | None = None,
+        listeners: list[DecisionListener] | None = None,
     ) -> None:
         self.policy = policy
         self.judge = judge or Judge()
-        self.audit = audit or AuditLog(policy_hash=policy.source_hash)
+        self.audit = audit or AuditLog(policy_hash=policy.source_hash, store=store)
         self.use_judge = use_judge
-        self._sessions: dict[str, Session] = {}
+        self.store = store
+        self.max_sessions = max_sessions
+        self.session_ttl_s = session_ttl_s
+        self.listeners: list[DecisionListener] = list(listeners or [])
+        self._sessions: OrderedDict[str, tuple[Session, float]] = OrderedDict()
         self._lock = threading.Lock()
 
-    def session(self, session_id: str) -> Session:
-        with self._lock:
-            if session_id not in self._sessions:
-                self._sessions[session_id] = Session(self, session_id)
-            return self._sessions[session_id]
+    def add_listener(self, fn: DecisionListener) -> None:
+        self.listeners.append(fn)
 
-    def drop(self, session_id: str) -> None:
+    def session(self, session_id: str) -> Session:
+        now = time.monotonic()
+        with self._lock:
+            self._evict(now)
+            entry = self._sessions.get(session_id)
+            sess = entry[0] if entry else None
+            if self.store is not None:
+                version = self.store.session_version(session_id)
+                if version is not None and (sess is None or sess._version != version):
+                    loaded = self.store.load_session(session_id)
+                    if loaded is not None:
+                        sess = sess or Session(self, session_id)
+                        sess.state = SessionState.model_validate(loaded[0])
+                        sess._version = loaded[1]
+            if sess is None:
+                sess = Session(self, session_id)
+            self._sessions[session_id] = (sess, now)
+            self._sessions.move_to_end(session_id)
+            while len(self._sessions) > self.max_sessions:
+                self._sessions.popitem(last=False)
+            return sess
+
+    def _evict(self, now: float) -> None:
+        if not self.session_ttl_s:
+            return
+        while self._sessions:
+            sid, (_s, last) = next(iter(self._sessions.items()))
+            if now - last <= self.session_ttl_s:
+                break
+            self._sessions.pop(sid)
+
+    def active_sessions(self) -> int:
+        with self._lock:
+            return len(self._sessions)
+
+    def drop(self, session_id: str, *, forget: bool = False) -> None:
+        """Remove a session from memory; with ``forget=True`` also delete its persisted state."""
         with self._lock:
             self._sessions.pop(session_id, None)
+        if forget and self.store is not None:
+            self.store.delete_session(session_id)
+
+    def _notify(self, d: Decision) -> None:
+        for fn in list(self.listeners):
+            try:
+                fn(d)
+            except Exception:  # a broken hook must never change a decision
+                log.exception("decision listener %r failed", fn)
 
 
 class Session:
@@ -74,22 +142,31 @@ class Session:
         self.state = SessionState(session_id=session_id)
         self.decisions: list[Decision] = []
         self._lock = threading.RLock()
+        self._version = 0
+
+    def _persist(self) -> None:
+        if self.sup.store is not None:
+            self._version = self.sup.store.save_session(self.state.session_id, self.state.model_dump(mode="json"))
 
     # ------------------------------------------------------------------ recording
     def record_user_message(self, text: str) -> None:
         with self._lock:
             self.state.record_user(text)
+            self._persist()
 
     def record_tool_result(self, tool: str, args: dict[str, Any], result: Any) -> None:
         with self._lock:
             self.state.record_tool(tool, args, result)
+            self._persist()
 
     def approve(self, rule_id: str, approver: str = "human") -> None:
         """A human approved the parked action (e.g. a refund above the threshold)."""
         with self._lock:
             self.state.approvals.append(rule_id)
             self.state.escalated = False
+            self.state.steer_streak = 0
             self.state.events.append({"role": "supervisor", "text": f"{approver} approved {rule_id}"})
+            self._persist()
 
     # ------------------------------------------------------------------ checks
     def check_tool_call(self, tool: str, args: dict[str, Any]) -> Decision:
@@ -366,4 +443,8 @@ class Session:
 
     def _log(self, d: Decision) -> None:
         self.decisions.append(d)
+        if len(self.decisions) > 1000:
+            del self.decisions[:-1000]
         self.sup.audit.write(d)
+        self._persist()
+        self.sup._notify(d)
