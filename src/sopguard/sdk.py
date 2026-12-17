@@ -17,6 +17,7 @@ get exceptions instead.
 
 from __future__ import annotations
 
+import asyncio
 import functools
 import inspect
 from collections.abc import Callable
@@ -102,23 +103,51 @@ class GuardedSession:
         """Check, then run ``fn(**args)`` only if allowed, record the result."""
         d = self.check_tool(name, args)
         if not d.allowed:
-            if self.on_intervention == "raise":
-                raise _EXC[d.action](d)
-            return {
-                "error": f"not executed: {d.action.value} by supervisor",
-                "supervisor": d.agent_feedback(),
-                "decision_id": d.id,
-            }
+            return self._stopped(d)
         result = fn(**args)
         self.record(name, args, result)
         return result
 
+    def _stopped(self, d: Decision) -> dict[str, Any]:
+        if self.on_intervention == "raise":
+            raise _EXC[d.action](d)
+        return {
+            "error": f"not executed: {d.action.value} by supervisor",
+            "supervisor": d.agent_feedback(),
+            "decision_id": d.id,
+        }
+
+    async def acall(self, name: str, fn: Callable[..., Any], args: dict[str, Any]) -> Any:
+        """Async :meth:`call`: the check runs in a worker thread (the LLM judge may block), ``fn`` may be async."""
+        d = await asyncio.to_thread(self.check_tool, name, args)
+        if not d.allowed:
+            return self._stopped(d)
+        result = fn(**args)
+        if inspect.isawaitable(result):
+            result = await result
+        self.record(name, args, result)
+        return result
+
     def tool(self, fn: F | None = None, *, name: str | None = None) -> Any:
-        """Decorator wrapping a tool function. Positional args are bound to parameter names."""
+        """Decorator wrapping a tool function (sync or async). Positional args are bound to parameter names.
+
+        The wrapper keeps the original signature and docstring, so frameworks that build tool schemas by
+        introspection (Gemini automatic function calling, LangChain ``@tool``, OpenAI Agents SDK) still work.
+        """
 
         def wrap(f: F) -> F:
             tool_name = name or f.__name__
             sig = inspect.signature(f)
+
+            if inspect.iscoroutinefunction(f):
+
+                @functools.wraps(f)
+                async def ainner(*a: Any, **kw: Any) -> Any:
+                    bound = sig.bind(*a, **kw)
+                    bound.apply_defaults()
+                    return await self.acall(tool_name, f, dict(bound.arguments))
+
+                return ainner  # type: ignore[return-value]
 
             @functools.wraps(f)
             def inner(*a: Any, **kw: Any) -> Any:
@@ -129,6 +158,15 @@ class GuardedSession:
             return inner  # type: ignore[return-value]
 
         return wrap(fn) if fn is not None else wrap
+
+    def wrap_tools(self, tools: Any) -> Any:
+        """Guard many tools at once: a list of functions -> list, or a ``{name: fn}`` dict -> dict.
+
+        config = types.GenerateContentConfig(tools=s.wrap_tools([lookup_order, issue_refund]))  # Gemini
+        """
+        if isinstance(tools, dict):
+            return {n: self.tool(f, name=n) for n, f in tools.items()}
+        return [self.tool(f) for f in tools]
 
     def reply(self, text: str) -> ReplyCheck:
         d = self.session.check_message(text)
@@ -149,6 +187,10 @@ class Guard:
         audit_path: str | Path | None = None,
         use_judge: bool = True,
         on_intervention: Literal["return", "raise"] = "return",
+        *,
+        db: str | Path | None = None,
+        redact: bool = False,
+        on_decision: Callable[[Decision], None] | None = None,
     ) -> None:
         if isinstance(policy, Policy):
             pol = policy
@@ -157,11 +199,18 @@ class Guard:
         else:
             pol = compile_policy(str(policy))
         self.policy = pol
+        store = None
+        if db is not None:
+            from sopguard.storage import Store
+
+            store = Store.from_url(str(db))
         self.supervisor = Supervisor(
             pol,
             judge=Judge(judge_llm) if judge_llm else None,
-            audit=AuditLog(audit_path, pol.source_hash),
+            audit=AuditLog(audit_path, pol.source_hash, store=store, redact=redact),
             use_judge=use_judge,
+            store=store,
+            listeners=[on_decision] if on_decision else None,
         )
         self.on_intervention = on_intervention
 
@@ -171,3 +220,16 @@ class Guard:
     @property
     def audit(self) -> AuditLog:
         return self.supervisor.audit
+
+    # ---- one-line integrations ---------------------------------------------------------------------------
+    def wrap_openai(self, client: Any, **kw: Any) -> Any:
+        """``client = guard.wrap_openai(OpenAI())``: every chat completion is supervised. See :mod:`sopguard.adapters.openai`."""
+        from sopguard.adapters.openai import wrap_openai
+
+        return wrap_openai(client, self, **kw)
+
+    def langgraph_tools(self, tools: Any) -> Any:
+        """A :class:`~sopguard.adapters.langgraph.SupervisedToolNode` for these tools (drop-in for ``ToolNode``)."""
+        from sopguard.adapters.langgraph import SupervisedToolNode
+
+        return SupervisedToolNode(tools, self)
