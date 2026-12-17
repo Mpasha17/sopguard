@@ -63,7 +63,7 @@ jobs:
           /tmp/wheel-venv/bin/sopguard lint --strict /tmp/wheel-starter/sop.md
           /tmp/wheel-venv/bin/sopguard test /tmp/wheel-starter/sop.tests.yaml
           /tmp/wheel-venv/bin/python -c "import sopguard, importlib.resources as r; assert (r.files('sopguard') / 'server' / 'dashboard.html').is_file(); print(sopguard.__version__)"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with: { name: dist, path: dist/ }
 
   docker:
