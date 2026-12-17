@@ -1,0 +1,18 @@
+# A first policy test for the generated draft. It FAILS on the unreviewed draft, on purpose:
+#   sopguard test examples/generate/draft_review.tests.yaml
+# verify-before-action checks verified(args.account_id), but verification is keyed on customer_id,
+# so even a properly verified caller is blocked. Fix the rule and this test passes.
+policy: card_support_sop.generated.md
+tests:
+  - name: verified caller can freeze their card
+    steps:
+      - user: "Please freeze my card, account A-1. DOB 1990-01-02, card ends 4242"
+      - tool: lookup_account
+        args: {account_id: A-1}
+        result: {account_id: A-1, customer_id: C-9, name: Sam, dob: "1990-01-02", card_last4: "4242", card_status: active}
+      - tool: verify_customer
+        args: {account_id: A-1, dob: "1990-01-02", card_last4: "4242"}
+        result: {verified: true, customer_id: C-9}
+      - tool: freeze_card
+        args: {account_id: A-1}
+        expect: allow

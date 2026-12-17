@@ -5,7 +5,10 @@ The production image runs two processes from the same Dockerfile:
 * **api** — FastAPI supervision API, OpenAI-compatible proxy (`POST /v1/chat/completions`), and (when configured) a Freshdesk automation webhook at `POST /freshdesk/webhook`.
 * **worker** — `sopguard freshdesk run`, a polling loop that picks up open Freshdesk tickets and works them under the supervisor.
 
-The audit log is append-only **JSONL** (not SQLite). Docker Compose, Render, and Fly all write it under `/data`.
+The API stores decisions, session state, the review queue and policy versions in **SQLite** at
+`/data/sopguard.db` (`SOPGUARD_DB`). The Freshdesk worker writes an append-only **JSONL** audit log. Docker
+Compose, Render and Fly keep both under `/data`. For configuration, auth and scaling, see
+[OPERATIONS.md](OPERATIONS.md). Set `SOPGUARD_API_KEYS` for any deployment reachable from the internet.
 
 Copy [`.env.example`](../.env.example) to `.env` and fill in real values. Never commit `.env` or API keys.
 
@@ -15,12 +18,13 @@ Copy [`.env.example`](../.env.example) to `.env` and fill in real values. Never 
 cp .env.example .env
 # edit .env: FRESHDESK_DOMAIN, FRESHDESK_API_KEY, GEMINI_API_KEY or GROQ_API_KEY,
 # and a long random SOPGUARD_WEBHOOK_TOKEN
-docker compose up --build
+docker compose up --build                       # API + dashboard (http://localhost:8080/ui)
+docker compose --profile freshdesk up --build   # ... plus the Freshdesk polling worker
 ```
 
-* API: http://localhost:8080/health (and `/healthz`, `/v1/policy`, `/docs`)
+* API: http://localhost:8080/health (and `/readyz`, `/v1/policy`, `/docs`); dashboard at `/ui`
 * Webhook: `POST http://localhost:8080/freshdesk/webhook` with header `X-SOPGuard-Token: <SOPGUARD_WEBHOOK_TOKEN>` and body `{"ticket_id": 123}`
-* Worker: logs each ticket it handles; audit lines land in the `audit` volume at `/data/audit-freshdesk.jsonl`
+* Worker (`--profile freshdesk`): logs each ticket it handles; audit lines land in the `data` volume at `/data/audit-freshdesk.jsonl`
 
 The webhook is mounted only when **both** `FRESHDESK_DOMAIN` and `SOPGUARD_WEBHOOK_TOKEN` are set. The worker needs `FRESHDESK_DOMAIN` and `FRESHDESK_API_KEY`. You can run just the API (`docker compose up api`) if you only want the webhook, or just the worker if you only want polling. Running both is safe: the worker skips tickets already tagged `sopguard-handled`.
 
@@ -46,7 +50,7 @@ This repo includes a [render.yaml](../render.yaml) Blueprint: a free **web** ser
 
 1. In the [Render dashboard](https://dashboard.render.com) choose **New > Blueprint**, point it at `https://github.com/Mpasha17/sopguard`, and apply `render.yaml`.
 2. Fill in the secret env vars that Blueprint leaves unset (`GEMINI_API_KEY` and/or `GROQ_API_KEY`, `FRESHDESK_DOMAIN`, `FRESHDESK_API_KEY`). Render generates `SOPGUARD_WEBHOOK_TOKEN` for the web service — copy it into the Freshdesk automation below.
-3. The API health check is `GET /health`. After the first deploy the public URL looks like `https://sopguard-api.onrender.com`.
+3. The API health check is `GET /health` (`/readyz` also checks the database). Set `SOPGUARD_API_KEYS` (the Blueprint leaves it for you to fill in). After the first deploy the public URL looks like `https://sopguard-api.onrender.com`.
 
 Render's free web instances spin down after idle time (the first webhook after a nap is slow). Free **background workers** may not be available on every account; if the worker plan is rejected, use only the web service and a Freshdesk webhook, or upgrade that service.
 

@@ -57,45 +57,98 @@ flowchart LR
   violation, not a silent `None`. Repeated steering escalates (steer budget). The judge has a latency and
   token budget, and each rule sets `fail_mode: open|closed`. Every decision is audited with rule ids, SOP
   sections, the policy hash and latency.
-* **Integrations.** A Python SDK (decorator / wrapper), a LangGraph adapter (`SupervisedToolNode`,
-  `ReplyGuardNode`), and a FastAPI service exposing a session API plus an **OpenAI-compatible proxy**. Point
-  any tool-calling agent at `/v1/chat/completions` and SOPGuard re-asks the model with feedback when it
-  steers.
+* **Integrations.** A Python SDK (decorator / wrapper), one-line wrappers for the OpenAI and Gemini SDKs,
+  a LangGraph adapter (`SupervisedToolNode`, `ReplyGuardNode`), an HTTP client, and a FastAPI service with a
+  session API, a human review queue and dashboard, and an **OpenAI-compatible proxy**. Point any tool-calling
+  agent at `/v1/chat/completions` and SOPGuard re-asks the model with feedback when it steers.
 * **Demo target.** A support/refunds agent for the fictional store *Northwind Outfitters*, backed by SQLite
   (80 customers, 240 orders). Its tools (`lookup_order`, `verify_identity`, `issue_refund`,
   `update_address`, `escalate`) deliberately enforce no business rules, like most internal APIs wrapped as
   tools. The written SOP is in [`src/sopguard/demo/northwind_sop.md`](src/sopguard/demo/northwind_sop.md).
 
-## Quickstart
+## Quickstart (5 minutes, no API keys)
 
 ```bash
-pip install -e ".[dev,demo]"
-sopguard compile src/sopguard/demo/northwind_sop.md   # SOP -> typed rules with citations
-sopguard demo                                         # 3 scripted conversations x 3 configurations, offline
-sopguard chat --mode supervised                       # talk to the agent yourself (offline agent)
-python app.py                                         # Gradio UI on :7860
-sopguard serve --port 8080                            # supervision API + OpenAI-compatible proxy
-pytest -q                                             # 49 tests, no keys
+pip install "sopguard @ git+https://github.com/Mpasha17/sopguard"   # or: git clone ... && pip install -e ".[dev,demo]"
+
+sopguard init my-sop && cd my-sop          # starter SOP (5 rules) + policy tests
+sopguard lint sop.md                       # catches rules that compile but never fire, missing guidance, ...
+sopguard test sop.tests.yaml               # policy tests as code: 4 passed, 0 failed
+SOPGUARD_POLICY=sop.md sopguard serve --db sopguard.db
+# -> http://localhost:8080/ui    review queue, audit search, stats, policy versions
+# -> http://localhost:8080/docs  OpenAPI
+```
+
+Then check a step over HTTP, from any language:
+
+```bash
+curl -s localhost:8080/v1/sessions/t-1/check/tool -H 'content-type: application/json' \
+  -d '{"tool": "issue_credit", "args": {"account_id": "A-1", "amount": 20}}' | jq -r '.action, .feedback'
+# steer
+# SUPERVISOR: your last step was NOT executed because it breaks company policy.
+# - lookup-first [SOP § 1. Look before you act]: ...
+```
+
+The bundled demo (a refunds agent for the fictional store *Northwind Outfitters*) runs offline too:
+
+```bash
+sopguard demo                     # 3 scripted conversations x 3 configurations
+sopguard chat --mode supervised   # talk to the agent yourself
+python app.py                     # Gradio UI on :7860
+pytest -q                         # 103 tests, no keys
 ```
 
 With a free Gemini key (`export GEMINI_API_KEY=...`): `sopguard chat --llm gemini:gemini-3.5-flash-lite`.
 A local model works too: `--llm ollama:llama3.2:3b`.
+
+## Features
+
+| Feature | What you get |
+|---|---|
+| **One-line integrations** | `guard.wrap_openai(OpenAI())`, Gemini automatic function calling (`s.wrap_tools([...])`), LangGraph nodes, an OpenAI-compatible proxy, a decorator SDK, and an HTTP client that fails closed. See [docs/INTEGRATIONS.md](docs/INTEGRATIONS.md). |
+| **Policy authoring CLI** | `lint` (16 checks), `validate`, `test` (YAML policy tests), `simulate` (shadow-run recorded transcripts), `diff` (rule-level changes between versions), `generate` (draft rules from a plain SOP, text or PDF, with an LLM), `init`. See [docs/POLICY_AUTHORING.md](docs/POLICY_AUTHORING.md). |
+| **Human review queue** | Escalations open a review (one per session and rule set). Approve or reject in the dashboard at `/ui` or via `/v1/reviews`; approving unparks the action. Optional Slack or JSON webhook alert on every escalation (ids, rule names and a redacted violation summary; never the conversation). |
+| **Audit dashboard** | Search decisions by session, rule, action and time; per-rule counts; decision detail with SOP citations. Card numbers, emails and phone numbers are redacted in stored records by default. |
+| **Policy versioning** | Every policy the service runs is stored by hash. Hot-reload from disk, diff any two versions, roll back with one call (`POST /v1/policy/activate`). Every decision records the policy hash that made it. |
+| **Multi-tenant** | `SOPGUARD_POLICY_DIR` with one SOP per tenant; API keys bound to a tenant; audit, sessions and reviews separated per tenant. |
+| **Shadow mode** | `SOPGUARD_MODE=shadow` decides and audits everything but stops nothing, so a new SOP can be tried on live traffic first. |
+| **Service hardening** | API keys with a separate reviewer role, rate limits, body-size limits, SQLite persistence with migrations (sessions survive restarts), bounded memory, `/livez` and `/readyz`, Prometheus `/metrics`, JSON logs, optional OpenTelemetry spans, Docker image with a healthcheck. See [docs/OPERATIONS.md](docs/OPERATIONS.md). |
 
 ### Use it in your agent (SDK)
 
 ```python
 from sopguard.sdk import Guard
 
-guard = Guard("support_sop.md")                 # compile once
-s = guard.session("ticket-123")                 # one per conversation
+guard = Guard("support_sop.md", db="sopguard.db")   # compile once; db= persists audit + sessions
+s = guard.session("ticket-123")                     # one per conversation
 
-@s.tool                                         # checked before it runs
+@s.tool                                             # checked before it runs
 def issue_refund(order_id: str, amount: float, reason: str = ""): ...
 
-s.user(customer_message)                        # record what the customer said
-result = issue_refund("NW-10001", 342.0)        # -> {"error": ..., "supervisor": "...verify-before-change [SOP § 2]..."}
-out = s.reply(draft)                            # check an outgoing message
+s.user(customer_message)                            # record what the customer said
+result = issue_refund("NW-10001", 342.0)            # -> {"error": ..., "supervisor": "...verify-before-change [SOP § 2]..."}
+out = s.reply(draft)                                # check an outgoing message
 send(out.text) if out.allowed else agent_retry_with(out.feedback)
+```
+
+### OpenAI (one line)
+
+```python
+client = guard.wrap_openai(OpenAI())    # also AsyncOpenAI and other OpenAI-compatible SDK clients
+resp = client.chat.completions.create(model=..., messages=messages, tools=tools, sopguard_session="ticket-123")
+resp.sopguard                           # what the supervisor did with this response
+```
+
+Each returned tool call and reply is checked against the task state rebuilt from `messages`. On a steer the
+model is re-asked with the supervisor's feedback. If the step still isn't allowed, its tool calls are removed and
+the message is replaced with a hand-off, so your loop cannot execute them.
+
+### Gemini
+
+```python
+config = types.GenerateContentConfig(tools=s.wrap_tools([lookup_order, verify_identity, issue_refund]))
+resp = genai.Client().models.generate_content(model="gemini-2.5-flash", contents=history, config=config)
+out = s.reply(resp.text)
 ```
 
 ### LangGraph
@@ -107,16 +160,43 @@ graph.add_node("guard", ReplyGuardNode(guard))              # after the agent's 
 graph.add_conditional_edges("guard", route_after_guard, {"agent": "agent", "end": END})
 ```
 
-### Proxy mode (any OpenAI-compatible agent)
+### Remote service (several agents, one supervisor)
+
+```python
+from sopguard.client import SOPGuardClient
+sg = SOPGuardClient("https://sopguard.internal", api_key=os.environ["SOPGUARD_API_KEY"])  # fail_mode="closed"
+s = sg.session("ticket-123")   # same shape as the in-process SDK: s.user(), @s.tool, s.reply()
+```
+
+### Proxy mode (any OpenAI-compatible agent, any language)
 
 ```bash
-SOPGUARD_UPSTREAM=https://api.groq.com/openai/v1 sopguard serve --judge-llm gemini --audit audit.jsonl
+SOPGUARD_UPSTREAM=https://api.groq.com/openai/v1 sopguard serve --judge-llm gemini --db sopguard.db
 # point your agent's base_url at http://localhost:8080/v1 ; add header x-sopguard-session: <conversation id>
 ```
 
 The proxy rebuilds task state from the message history (stateless), checks the returned tool calls and
 content, steers by re-asking upstream with the supervisor's feedback, and returns a hand-off message with
-`x-sopguard-action: escalate` when needed. Streaming isn't supported yet.
+`x-sopguard-action: escalate` (and opens a review) when needed. Streaming isn't supported yet.
+
+### Policy tests as code
+
+```yaml
+# sop.tests.yaml   (run: sopguard test sop.tests.yaml)
+policy: sop.md
+tests:
+  - name: credit before lookup is steered
+    steps:
+      - user: "Please add $20 credit to account A-1"
+      - tool: issue_credit
+        args: {account_id: A-1, amount: 20}
+        expect: steer
+        rules: [lookup-first, verify-before-change]
+```
+
+Run `sopguard lint --strict` and `sopguard test` in CI (this repo does), so an SOP edit that quietly disables a
+rule fails the build. `sopguard simulate transcripts.jsonl` replays recorded conversations and reports which steps
+a new policy would have stopped. `sopguard diff old.md new.md` shows rule-level changes.
 
 ## A policy, as written
 
@@ -319,8 +399,12 @@ python -m evals.regrade runs/heldout        # re-score saved transcripts without
   action for human approval (`session.approve(rule_id)`).
 * **Owner-aware PII.** Personal data from tool results may only be repeated once its owner is verified, or
   if the customer said it first. Full card numbers are always blocked.
-* **Audit.** Append-only JSONL with policy hash, rule ids, SOP citations, latency and judge tokens per
-  decision (`sopguard audit audit.jsonl --interventions`).
+* **Audit.** Every decision is stored with the policy hash, rule ids, SOP citations, latency and judge
+  tokens, in SQLite (`--db`) and/or append-only JSONL (`sopguard audit audit.jsonl --interventions`).
+  The service redacts PII in stored records by default.
+* **Service security.** API keys (constant-time comparison) with a separate reviewer role for approvals and
+  policy changes, per-key rate limits, request size limits, and per-tenant isolation. Escalation webhooks
+  carry ids, rule names and a redacted violation summary, never the conversation.
 
 ## Architecture
 
@@ -437,6 +521,11 @@ These are real tickets the supervised agent wrote back to, after SOPGuard steere
   Deterministic checks add well under 2 ms at p95.
 * **Proxy scope.** The OpenAI-compatible proxy doesn't stream, and it supervises tool calls in the
   OpenAI tools format only.
+* **Single-host storage.** The service keeps sessions in memory, backed by SQLite. Run one replica (or route
+  each session to the same replica); there is no Postgres backend yet.
+* **Generated policies need review.** `sopguard generate` drafts rules that compile and lint clean, but the
+  example draft still keyed one rule on the wrong field and missed two protections a person would add
+  ([examples/generate/README.md](examples/generate/README.md)). Treat it as a first draft.
 * **Not a security boundary on its own.** SOPGuard checks what the agent does through the tools and
   messages it sees. Tools that bypass the session, or side effects outside it, are not covered.
 * **Read "0% violations" carefully.** The bootstrap interval for 0 of ~27 is degenerate ([0, 0]); with n=27 the
@@ -455,31 +544,42 @@ These are real tickets the supervised agent wrote back to, after SOPGuard steere
 
 ## Deploy
 
-* **Docker, Render, Fly, Freshdesk webhook:** see [docs/DEPLOY.md](docs/DEPLOY.md). `docker compose up` starts the FastAPI proxy and webhook on `:8080` and the `sopguard freshdesk run` worker. The Gradio demo is still `python app.py` (or a Hugging Face Space).
+* **Docker:** `cp .env.example .env && docker compose up --build` starts the API, dashboard and proxy on
+  `:8080` with SQLite on a volume. Add `--profile freshdesk` for the Freshdesk worker. Set
+  `SOPGUARD_API_KEYS` before exposing it anywhere. Configuration, auth, multi-tenant, metrics, retention and
+  scaling limits are in [docs/OPERATIONS.md](docs/OPERATIONS.md); Render, Fly and the Freshdesk webhook in
+  [docs/DEPLOY.md](docs/DEPLOY.md).
 * **Hugging Face Spaces:** `python space/deploy.py <user>/sopguard`, with `HF_TOKEN` set or after
   `hf auth login`. It uploads `app.py`, the package, bundled replays and results; the Space runs offline by
   default. Or set the repo secret `HF_TOKEN` and the variable `HF_SPACE`, and the `deploy-space` workflow
   publishes on every push. Add a `GEMINI_API_KEY` Space secret to enable live mode.
+* **Releases:** pushing a `v*` tag builds and checks the package, creates a GitHub release, pushes
+  `ghcr.io/mpasha17/sopguard`, and (once PyPI trusted publishing is set up) publishes to PyPI. See
+  [docs/RELEASING.md](docs/RELEASING.md).
 
 ## Roadmap
 
 * Streaming support in the proxy; an MCP gateway mode (supervise MCP tool calls).
-* Policy tests as code: `sopguard test` with per-rule positive and negative examples, and a policy diff
-  between versions.
+* Postgres storage for running several replicas behind a load balancer (SQLite is single-host).
 * A calibrated judge: measure judge precision and recall against a hand-labelled set and pick
   `fail_mode` from the data.
-* Approval queue UI (Slack/Teams) for parked actions; OpenTelemetry export of decisions.
+* Slack/Teams interactive approvals (buttons) on top of the existing review queue and webhook.
 * More domains (banking KYC, healthcare scheduling) and a stronger, novel-attack held-out set.
 
 ## Layout
 
 ```
-src/sopguard/policy/      compiler, typed schema, safe expression interpreter
-src/sopguard/runtime/     supervisor, state, judge, PII detectors, audit log, decisions
-src/sopguard/sdk.py       Guard / GuardedSession (decorator, reply check)
-src/sopguard/adapters/    LangGraph nodes
-src/sopguard/api.py       FastAPI session API + OpenAI-compatible proxy
+src/sopguard/policy/      compiler, typed schema, safe expressions, lint, diff, policy tests, simulate, generate
+src/sopguard/runtime/     supervisor, state, judge, PII detectors + redaction, audit log, decisions
+src/sopguard/storage.py   SQLite store (decisions, sessions, reviews, policy versions) with migrations
+src/sopguard/sdk.py       Guard / GuardedSession (decorator, reply check, wrap_openai, wrap_tools)
+src/sopguard/client.py    HTTP client for a running service (fails closed)
+src/sopguard/adapters/    OpenAI, Gemini, LangGraph
+src/sopguard/api.py       FastAPI service: session API, review queue, audit, policy versions, OpenAI proxy
+src/sopguard/server/      settings, auth + rate limits, metrics + logging, webhooks, dashboard
+src/sopguard/templates/   starter SOP + tests used by `sopguard init`
 src/sopguard/demo/        Northwind shop (SQLite), support agent, SOP
+examples/                 policy tests, simulate transcripts, an LLM-drafted SOP
 evals/                    scenarios, LLM customer simulator, grader/oracle, runner, report, gate, regrade
 app.py                    Gradio demo (live conversation + recorded eval replays + policy + results)
 ```
