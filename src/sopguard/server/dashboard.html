@@ -1,0 +1,238 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SOPGuard dashboard</title>
+<style>
+  :root { --bg:#f6f7f9; --card:#fff; --ink:#1d2330; --mute:#667085; --line:#e4e7ec; --accent:#3b5bdb;
+          --allow:#2b8a3e; --steer:#e67700; --block:#c92a2a; --escalate:#862e9c; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:14px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif; background:var(--bg); color:var(--ink); }
+  header { display:flex; gap:12px; align-items:center; flex-wrap:wrap; padding:12px 20px; background:var(--card); border-bottom:1px solid var(--line); }
+  header h1 { font-size:17px; margin:0 12px 0 0; }
+  header input, header select, button, .filters input, .filters select, textarea { font:inherit; padding:6px 8px; border:1px solid var(--line); border-radius:6px; background:#fff; }
+  button { cursor:pointer; background:var(--accent); color:#fff; border-color:var(--accent); }
+  button.ghost { background:#fff; color:var(--ink); border-color:var(--line); }
+  button.danger { background:var(--block); border-color:var(--block); }
+  nav { display:flex; gap:4px; padding:0 20px; background:var(--card); border-bottom:1px solid var(--line); }
+  nav a { padding:10px 14px; color:var(--mute); text-decoration:none; border-bottom:2px solid transparent; }
+  nav a.on { color:var(--ink); border-color:var(--accent); font-weight:600; }
+  main { padding:20px; max-width:1200px; margin:0 auto; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:16px; margin-bottom:16px; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(170px,1fr)); gap:12px; }
+  .kpi .v { font-size:26px; font-weight:650; } .kpi .l { color:var(--mute); }
+  table { width:100%; border-collapse:collapse; } th, td { text-align:left; padding:7px 8px; border-bottom:1px solid var(--line); vertical-align:top; }
+  th { color:var(--mute); font-weight:600; font-size:12px; text-transform:uppercase; letter-spacing:.03em; }
+  tr.click:hover { background:#f0f3ff; cursor:pointer; }
+  .pill { display:inline-block; padding:1px 8px; border-radius:99px; color:#fff; font-size:12px; font-weight:600; }
+  .allow { background:var(--allow); } .steer { background:var(--steer); } .block { background:var(--block); } .escalate { background:var(--escalate); }
+  .mute { color:var(--mute); } .err { color:var(--block); } .ok { color:var(--allow); }
+  pre { background:#0f1320; color:#e6e9f2; padding:12px; border-radius:8px; overflow:auto; max-height:480px; font-size:12px; }
+  .filters { display:flex; gap:8px; flex-wrap:wrap; margin-bottom:12px; align-items:center; }
+  .review { border:1px solid var(--line); border-radius:8px; padding:12px; margin-bottom:10px; }
+  .review.hl { border-color:var(--accent); box-shadow:0 0 0 2px #dbe4ff; }
+  .row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+  .hidden { display:none; }
+  #status { margin-left:auto; }
+</style>
+</head>
+<body>
+<header>
+  <h1>SOPGuard</h1>
+  <input id="key" type="password" placeholder="API key (if required)" autocomplete="off" size="28">
+  <select id="tenant" title="tenant"></select>
+  <button id="connect">Connect</button>
+  <span id="status" class="mute"></span>
+</header>
+<nav id="tabs">
+  <a href="#overview" data-tab="overview" class="on">Overview</a>
+  <a href="#reviews" data-tab="reviews">Review queue</a>
+  <a href="#audit" data-tab="audit">Audit log</a>
+  <a href="#policy" data-tab="policy">Policy</a>
+</nav>
+<main>
+  <section id="tab-overview">
+    <div class="grid" id="kpis"></div>
+    <div class="card"><h3>Most frequent rule violations</h3><table><thead><tr><th>Rule</th><th>Count</th></tr></thead><tbody id="toprules"></tbody></table></div>
+  </section>
+  <section id="tab-reviews" class="hidden">
+    <div class="filters">
+      <select id="rstatus"><option value="pending">Pending</option><option value="approved">Approved</option><option value="rejected">Rejected</option><option value="all">All</option></select>
+      <button class="ghost" id="rrefresh">Refresh</button>
+      <span class="mute">Approving records a human approval for the escalated rules; the agent can then retry the step.</span>
+    </div>
+    <div id="reviews"></div>
+  </section>
+  <section id="tab-audit" class="hidden">
+    <div class="filters">
+      <select id="faction"><option value="">any action</option><option>allow</option><option>steer</option><option>block</option><option>escalate</option></select>
+      <input id="frule" placeholder="rule id">
+      <input id="fsession" placeholder="session id">
+      <label><input type="checkbox" id="finterv" checked> interventions only</label>
+      <button class="ghost" id="arefresh">Search</button>
+    </div>
+    <div class="card"><table><thead><tr><th>Time</th><th>Session</th><th>Action</th><th>Step</th><th>Rules / SOP</th><th>ms</th></tr></thead><tbody id="audit"></tbody></table></div>
+    <div class="card hidden" id="detailcard"><h3>Decision</h3><pre id="detail"></pre></div>
+  </section>
+  <section id="tab-policy" class="hidden">
+    <div class="card"><h3>Active policy</h3><pre id="policy"></pre></div>
+    <div class="card"><h3>Versions</h3>
+      <table><thead><tr><th>Hash</th><th>Name</th><th>Version</th><th>Rules</th><th>Last activated</th><th></th></tr></thead><tbody id="versions"></tbody></table>
+      <pre id="diff" class="hidden"></pre>
+    </div>
+  </section>
+</main>
+<script>
+(function () {
+  "use strict";
+  var $ = function (id) { return document.getElementById(id); };
+  var state = { key: sessionStorage.getItem("sopguard_key") || "", tenant: sessionStorage.getItem("sopguard_tenant") || "" };
+  $("key").value = state.key;
+
+  function el(tag, attrs, children) {
+    var n = document.createElement(tag);
+    Object.keys(attrs || {}).forEach(function (k) {
+      if (k === "class") n.className = attrs[k]; else if (k === "text") n.textContent = attrs[k];
+      else if (k.indexOf("on") === 0) n.addEventListener(k.slice(2), attrs[k]); else n.setAttribute(k, attrs[k]);
+    });
+    (children || []).forEach(function (c) { if (c) n.appendChild(typeof c === "string" ? document.createTextNode(c) : c); });
+    return n;
+  }
+  function clear(n) { while (n.firstChild) n.removeChild(n.firstChild); return n; }
+  function pill(action) { return el("span", { "class": "pill " + action, text: action }); }
+  function when(ts) { return ts ? new Date(ts * 1000).toLocaleString() : ""; }
+  function setStatus(msg, cls) { var s = $("status"); s.textContent = msg; s.className = cls || "mute"; }
+
+  function api(path, opts) {
+    opts = opts || {};
+    var headers = { "content-type": "application/json" };
+    if (state.key) headers["x-api-key"] = state.key;
+    if (state.tenant) headers["x-sopguard-tenant"] = state.tenant;
+    return fetch(path, { method: opts.method || "GET", headers: headers, body: opts.body ? JSON.stringify(opts.body) : undefined })
+      .then(function (r) {
+        return r.json().catch(function () { return {}; }).then(function (j) {
+          if (!r.ok) { throw new Error(r.status + " " + (j.detail || r.statusText)); }
+          return j;
+        });
+      });
+  }
+
+  function loadTenants() {
+    return api("/v1/tenants").then(function (t) {
+      var sel = clear($("tenant"));
+      t.tenants.forEach(function (x) { sel.appendChild(el("option", { value: x.name, text: x.name + " (" + x.policy + ")" })); });
+      if (!state.tenant || !t.tenants.some(function (x) { return x.name === state.tenant; })) state.tenant = t["default"] || (t.tenants[0] || {}).name || "";
+      sel.value = state.tenant;
+      sel.style.display = t.tenants.length > 1 ? "" : "none";
+      setStatus("connected · mode " + t.mode, t.mode === "shadow" ? "err" : "ok");
+    });
+  }
+
+  function loadOverview() {
+    return api("/v1/stats").then(function (s) {
+      var k = clear($("kpis"));
+      var items = [["Decisions", s.decisions], ["Intervention rate", (s.intervention_rate * 100).toFixed(1) + "%"],
+        ["Pending reviews", s.pending_reviews], ["Steer", s.actions.steer || 0], ["Block", s.actions.block || 0],
+        ["Escalate", s.actions.escalate || 0], ["Policy", s.policy.name + " · " + s.policy.rules + " rules"]];
+      items.forEach(function (it) { k.appendChild(el("div", { "class": "card kpi" }, [el("div", { "class": "v", text: String(it[1]) }), el("div", { "class": "l", text: it[0] })])); });
+      var tb = clear($("toprules"));
+      Object.keys(s.top_rules).forEach(function (r) {
+        tb.appendChild(el("tr", { "class": "click", onclick: function () { $("frule").value = r; show("audit"); } }, [el("td", { text: r }), el("td", { text: String(s.top_rules[r]) })]));
+      });
+      if (!Object.keys(s.top_rules).length) tb.appendChild(el("tr", {}, [el("td", { "class": "mute", text: "No violations yet." })]));
+    });
+  }
+
+  function reviewCard(r, highlight) {
+    var d = r.decision || {};
+    var note = el("input", { placeholder: "note (optional)", size: "40" });
+    var actions = r.status === "pending" ? el("div", { "class": "row" }, [note,
+      el("button", { text: "Approve", onclick: function () { resolve(r.id, "approve", note.value); } }),
+      el("button", { "class": "danger", text: "Reject", onclick: function () { resolve(r.id, "reject", note.value); } })])
+      : el("div", { "class": "mute", text: r.status + " by " + (r.resolved_by || "?") + " · " + when(r.resolved_at) + (r.note ? " · " + r.note : "") });
+    var step = d.tool ? d.tool + "(" + JSON.stringify(d.args || {}) + ")" : "reply: " + (d.message || "");
+    return el("div", { "class": "review" + (highlight ? " hl" : ""), id: "r-" + r.id }, [
+      el("div", { "class": "row" }, [pill("escalate"), el("b", { text: r.summary }), el("span", { "class": "mute", text: when(r.created_at) })]),
+      el("div", { "class": "mute", text: "session " + r.session_id + " · " + r.id }),
+      el("div", { text: (d.citations || []).join("; ") }),
+      el("pre", { text: step }),
+      actions]);
+  }
+  function loadReviews() {
+    var target = (location.hash.match(/review=([\w-]+)/) || [])[1];
+    return api("/v1/reviews?status=" + $("rstatus").value).then(function (rs) {
+      var box = clear($("reviews"));
+      if (!rs.length) box.appendChild(el("div", { "class": "card mute", text: "Nothing here." }));
+      rs.forEach(function (r) { box.appendChild(reviewCard(r, r.id === target)); });
+    });
+  }
+  function resolve(id, verb, note) {
+    api("/v1/reviews/" + encodeURIComponent(id) + "/" + verb, { method: "POST", body: { note: note } })
+      .then(function () { setStatus("review " + verb + "d", "ok"); loadReviews(); }).catch(function (e) { setStatus(e.message, "err"); });
+  }
+
+  function loadAudit() {
+    var q = ["limit=200", "interventions=" + $("finterv").checked];
+    if ($("faction").value) q.push("action=" + encodeURIComponent($("faction").value));
+    if ($("frule").value) q.push("rule=" + encodeURIComponent($("frule").value));
+    if ($("fsession").value) q.push("session=" + encodeURIComponent($("fsession").value));
+    return api("/v1/audit?" + q.join("&")).then(function (rows) {
+      var tb = clear($("audit"));
+      rows.forEach(function (d) {
+        var step = d.tool ? d.tool : "reply";
+        tb.appendChild(el("tr", { "class": "click", onclick: function () { $("detailcard").classList.remove("hidden"); $("detail").textContent = JSON.stringify(d, null, 2); } }, [
+          el("td", { text: when(d.ts) }), el("td", { text: d.session_id }), el("td", {}, [pill(d.action)]), el("td", { text: step }),
+          el("td", { text: (d.citations || []).join("; ") }), el("td", { text: (d.latency_ms || 0).toFixed(1) })]));
+      });
+      if (!rows.length) tb.appendChild(el("tr", {}, [el("td", { "class": "mute", text: "No matching decisions." })]));
+    });
+  }
+
+  function loadPolicy() {
+    return Promise.all([api("/v1/policy"), api("/v1/policy/versions")]).then(function (res) {
+      $("policy").textContent = res[0].summary;
+      var tb = clear($("versions"));
+      res[1].forEach(function (v) {
+        var btns = el("div", { "class": "row" }, [
+          el("button", { "class": "ghost", text: "Diff vs active", onclick: function () {
+            api("/v1/policy/diff?base=" + v.hash + "&target=current").then(function (d) { var p = $("diff"); p.classList.remove("hidden"); p.textContent = d.text; });
+          } })]);
+        if (!v.active) btns.appendChild(el("button", { "class": "danger", text: "Activate", onclick: function () {
+          if (!confirm("Activate policy " + v.hash + " for this tenant?")) return;
+          api("/v1/policy/activate", { method: "POST", body: { hash: v.hash } }).then(function () { setStatus("activated " + v.hash, "ok"); loadPolicy(); }).catch(function (e) { setStatus(e.message, "err"); });
+        } }));
+        tb.appendChild(el("tr", {}, [el("td", { text: v.hash + (v.active ? " (active)" : "") }), el("td", { text: v.name }), el("td", { text: v.version }),
+          el("td", { text: String(v.rules) }), el("td", { text: when(v.activated_at) }), el("td", {}, [btns])]));
+      });
+    });
+  }
+
+  var loaders = { overview: loadOverview, reviews: loadReviews, audit: loadAudit, policy: loadPolicy };
+  var current = "overview";
+  function show(tab) {
+    current = tab;
+    Array.prototype.forEach.call(document.querySelectorAll("nav a"), function (a) { a.classList.toggle("on", a.dataset.tab === tab); });
+    Object.keys(loaders).forEach(function (t) { $("tab-" + t).classList.toggle("hidden", t !== tab); });
+    loaders[tab]().catch(function (e) { setStatus(e.message, "err"); });
+  }
+  function connect() {
+    state.key = $("key").value.trim(); sessionStorage.setItem("sopguard_key", state.key);
+    loadTenants().then(function () { sessionStorage.setItem("sopguard_tenant", state.tenant); show(current); })
+      .catch(function (e) { setStatus(e.message, "err"); });
+  }
+  $("connect").addEventListener("click", connect);
+  $("tenant").addEventListener("change", function () { state.tenant = this.value; sessionStorage.setItem("sopguard_tenant", state.tenant); show(current); });
+  $("rrefresh").addEventListener("click", loadReviews);
+  $("rstatus").addEventListener("change", loadReviews);
+  $("arefresh").addEventListener("click", loadAudit);
+  Array.prototype.forEach.call(document.querySelectorAll("nav a"), function (a) {
+    a.addEventListener("click", function (ev) { ev.preventDefault(); show(a.dataset.tab); });
+  });
+  if (location.hash.indexOf("review=") >= 0) current = "reviews";
+  connect();
+  setInterval(function () { if (current === "reviews" || current === "overview") loaders[current]().catch(function () {}); }, 15000);
+})();
+<\/script>
+</body>
+</html>
