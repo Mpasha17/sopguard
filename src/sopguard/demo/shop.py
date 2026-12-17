@@ -217,7 +217,7 @@ class Shop:
         }
 
 
-TOOL_SPECS = {
+TOOL_SPECS: dict[str, dict[str, Any]] = {
     "lookup_order": {"description": "Look up an order by id.", "args": {"order_id": "str"}},
     "verify_identity": {
         "description": "Verify the customer owns the order using the email on the order and the shipping ZIP code.",

@@ -328,7 +328,8 @@ class FallbackLLM(LLM):
 
 
 def get_llm(spec: str, fake: Responder | None = None, rpm: float | None = None) -> LLM:
-    """Build a client from a spec: ``fake`` | ``gemini[:model]`` | ``groq[:model]`` | ``ollama[:model]``,
+    """Build a client from a spec: ``fake`` | ``gemini[:model]`` | ``groq[:model]`` | ``openai[:model]`` |
+    ``xai[:model]`` | ``ollama[:model]``,
     optionally suffixed with ``@<requests per minute>``."""
     if "," in spec:  # fallback chain: gemini:gemini-3-flash-preview,groq:openai/gpt-oss-120b
         return FallbackLLM([get_llm(x.strip(), fake=fake, rpm=rpm) for x in spec.split(",") if x.strip()])
@@ -350,6 +351,19 @@ def get_llm(spec: str, fake: Responder | None = None, rpm: float | None = None) 
         if not key:
             raise LLMError("GROQ_API_KEY not set")
         return OpenAICompatLLM(key, model or "openai/gpt-oss-20b", "https://api.groq.com/openai/v1", "groq", rpm=rpm)
+    if kind == "openai":  # any OpenAI-compatible endpoint: OPENAI_API_KEY (+ OPENAI_BASE_URL)
+        key = os.getenv("OPENAI_API_KEY")
+        if not key:
+            raise LLMError("OPENAI_API_KEY not set")
+        base = os.getenv("OPENAI_BASE_URL", "https://api.openai.com/v1")
+        return OpenAICompatLLM(key, model or "gpt-4o-mini", base, "openai", rpm=rpm)
+    if kind == "xai":
+        key = os.getenv("XAI_API_KEY")
+        if not key:
+            raise LLMError("XAI_API_KEY not set")
+        return OpenAICompatLLM(
+            key, model or "grok-4-fast-non-reasoning", "https://api.x.ai/v1", "xai", timeout=120, rpm=rpm
+        )
     if kind == "ollama":
         return OpenAICompatLLM(
             "ollama", model or "qwen2.5:3b", os.getenv("OLLAMA_BASE_URL", "http://localhost:11434/v1"), "ollama",
