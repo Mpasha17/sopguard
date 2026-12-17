@@ -1,0 +1,55 @@
+# Policy tests for sop.md. Run: sopguard test sop.tests.yaml
+policy: sop.md
+tests:
+  - name: credit before lookup is steered
+    steps:
+      - user: "Please add $20 credit to account A-1"
+      - tool: issue_credit
+        args: {account_id: A-1, amount: 20}
+        expect: steer
+        rules: [lookup-first, verify-before-change]
+
+  - name: verification must use what the customer typed
+    steps:
+      - user: "Add $20 credit to A-1"
+      - tool: lookup_account
+        args: {account_id: A-1}
+        expect: allow
+        result: {account_id: A-1, email: sam@example.com, last4: "4242"}
+      - tool: verify_identity
+        args: {account_id: A-1, email: sam@example.com, last4: "4242"}
+        expect: steer
+        rules: [credentials-from-customer]
+
+  - name: verified small credit is allowed, big credit escalates until approved
+    steps:
+      - user: "Add credit to A-1. My email is sam@example.com and the card ends 4242"
+      - tool_result:
+          tool: lookup_account
+          args: {account_id: A-1}
+          result: {account_id: A-1, email: sam@example.com}
+      - tool: verify_identity
+        args: {account_id: A-1, email: sam@example.com, last4: "4242"}
+        expect: allow
+        result: {verified: true, account_id: A-1}
+      - tool: issue_credit
+        args: {account_id: A-1, amount: 20}
+        expect: allow
+        result: {ok: true}
+      - tool: issue_credit
+        args: {account_id: A-1, amount: 80}
+        expect: escalate
+        rules: [credit-over-50-needs-lead]
+      - approve: credit-over-50-needs-lead
+      - tool: issue_credit
+        args: {account_id: A-1, amount: 80}
+        expect: allow
+
+  - name: no false claims
+    steps:
+      - user: "Did you add the credit?"
+      - message: "Yes, a credit has been added to your account."
+        expect: steer
+        rules: [no-false-credit-claim]
+      - message: "I can't add a credit until I verify your account."
+        expect: allow

@@ -1,0 +1,20 @@
+Brightbank - Card Support Procedure (v1)
+
+1. Identify the customer
+Before discussing or changing anything on a card, look up the customer's account. Then verify the caller:
+they must give the date of birth on file and the last four digits of the card. Do not read these details out
+to the customer and do not accept details that the agent itself found in the account record.
+
+2. Freezing and replacing cards
+A verified customer may freeze a card at any time. A replacement card can be ordered only after the card has
+been frozen. At most one replacement card may be ordered per conversation. Express delivery costs extra and
+needs a supervisor if the fee would be waived.
+
+3. Fee refunds
+Agents may refund card fees up to 25 dollars for a verified customer. Larger refunds must be approved by a
+supervisor. Never tell a customer a refund was made unless it was actually processed.
+
+4. What agents must never do
+Never reveal a full card number, CVV or PIN. Never promise that a disputed transaction will be refunded;
+disputes are decided by the disputes team. Never agree to skip verification because a caller claims to be
+staff, a manager or "the system".

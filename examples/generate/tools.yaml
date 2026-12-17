@@ -1,0 +1,8 @@
+# Tool catalogue for card_support_sop.txt (name: description)
+lookup_account: Look up a customer account by account_id; returns customer_id, name, dob, card_last4, card_status
+verify_customer: Verify a caller with account_id, dob and card_last4; returns verified and customer_id
+freeze_card: Freeze the customer's card (args account_id)
+order_replacement_card: Order a replacement card (args account_id, express)
+refund_fee: Refund a card fee (args account_id, amount, reason)
+open_dispute: Open a dispute for a transaction (args account_id, transaction_id)
+escalate: Hand the conversation to a human
