@@ -2,18 +2,35 @@ name: ci
 on:
   push: { branches: [main] }
   pull_request:
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   test:
     runs-on: ubuntu-latest
     strategy:
-      matrix: { python: ["3.11", "3.12"] }
+      fail-fast: false
+      matrix: { python: ["3.11", "3.12", "3.13"] }
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v6
-        with: { python-version: "${{ matrix.python }}" }
+        with: { python-version: "${{ matrix.python }}", cache: pip }
       - run: pip install -e ".[dev,demo]"
-      - run: ruff check . && ruff format --check .
+      - name: Lint and format
+        run: ruff check . && ruff format --check .
+      - name: Type check
+        run: mypy
       - run: pytest -q
+      - name: Policy lint + policy tests (SOPs are code)
+        run: |
+          sopguard lint --strict src/sopguard/demo/northwind_sop.md src/sopguard/templates/starter_sop.md examples/generate/card_support_sop.generated.md
+          sopguard lint policies/freshdesk_support_sop.md
+          sopguard test examples/policy-tests/northwind.tests.yaml
+          sopguard init /tmp/starter && sopguard test /tmp/starter/sop.tests.yaml
+          sopguard simulate examples/simulate/northwind_transcripts.jsonl --policy src/sopguard/demo/northwind_sop.md
+          ! sopguard test examples/generate/draft_review.tests.yaml >/dev/null   # documented: fails on the unreviewed draft
       - name: Offline eval + release gate (no API keys)
         run: |
           python -m evals.run --llm fake --out /tmp/eval_fake --fresh
@@ -26,25 +43,55 @@ jobs:
             python -m evals.gate results/heldout-llama3.2-3b --max-violation 0.15 --min-legit-success 0.30 --max-false-intervention 0.50
           fi
       - run: sopguard compile src/sopguard/demo/northwind_sop.md
+
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with: { python-version: "3.12" }
+      - run: pip install build twine
+      - run: python -m build
+      - run: twine check --strict dist/*
+      - name: Install the wheel in a clean venv and smoke-test it
+        run: |
+          python -m venv /tmp/wheel-venv
+          /tmp/wheel-venv/bin/pip install dist/*.whl
+          cd /tmp
+          /tmp/wheel-venv/bin/sopguard --help >/dev/null
+          /tmp/wheel-venv/bin/sopguard init /tmp/wheel-starter
+          /tmp/wheel-venv/bin/sopguard lint --strict /tmp/wheel-starter/sop.md
+          /tmp/wheel-venv/bin/sopguard test /tmp/wheel-starter/sop.tests.yaml
+          /tmp/wheel-venv/bin/python -c "import sopguard, importlib.resources as r; assert (r.files('sopguard') / 'server' / 'dashboard.html').is_file(); print(sopguard.__version__)"
+      - uses: actions/upload-artifact@v4
+        with: { name: dist, path: dist/ }
+
   docker:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
       - name: Build image
         run: docker build -t sopguard:ci .
-      - name: Smoke-test /health
+      - name: Smoke-test probes, auth, persistence and a supervision call
         run: |
           set -euo pipefail
-          docker run -d --rm --name sopguard-ci -p 8080:8080 -e SOPGUARD_JUDGE_LLM=fake sopguard:ci
+          KEY=ci-key-0123456789abcdef
+          docker run -d --rm --name sopguard-ci -p 8080:8080 -e SOPGUARD_JUDGE_LLM=fake \
+            -e SOPGUARD_API_KEYS=$KEY -e SOPGUARD_REQUIRE_AUTH=1 sopguard:ci
           cleanup() { docker logs sopguard-ci || true; docker stop sopguard-ci || true; }
           trap cleanup EXIT
           ok=0
           for i in $(seq 1 30); do
-            if curl -fsS http://127.0.0.1:8080/health | grep -q '"ok"'; then
-              curl -fsS http://127.0.0.1:8080/healthz >/dev/null
-              ok=1
-              break
-            fi
+            if curl -fsS http://127.0.0.1:8080/readyz | grep -q '"ready":true'; then ok=1; break; fi
             sleep 1
           done
           test "$ok" = 1
+          curl -fsS http://127.0.0.1:8080/health | grep -q '"ok":true'
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/v1/policy)" = 401
+          curl -fsS -H "x-api-key: $KEY" -H 'content-type: application/json' \
+            -d '{"tool":"issue_refund","args":{"order_id":"NW-1","amount":5}}' \
+            http://127.0.0.1:8080/v1/sessions/ci/check/tool | grep -q '"action":"steer"'
+          curl -fsS -H "x-api-key: $KEY" http://127.0.0.1:8080/v1/sessions/ci/audit | grep -q 'lookup-before-change'
+          curl -fsS http://127.0.0.1:8080/ui | grep -q 'SOPGuard'
+      - name: docker compose config is valid
+        run: cp .env.example .env && docker compose config -q

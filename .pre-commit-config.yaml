@@ -1,0 +1,20 @@
+repos:
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.8.6
+    hooks:
+      - id: ruff
+        args: [--fix]
+      - id: ruff-format
+  - repo: local
+    hooks:
+      - id: sopguard-lint
+        name: sopguard lint (SOP files)
+        entry: sopguard lint --strict
+        language: system
+        files: (northwind_sop|starter_sop)\.md$
+      - id: sopguard-test
+        name: sopguard policy tests
+        entry: sopguard test examples/policy-tests/northwind.tests.yaml
+        language: system
+        pass_filenames: false
+        files: (\.md|\.tests\.yaml)$

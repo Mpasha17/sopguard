@@ -1,9 +1,11 @@
-# API (OpenAI-compatible proxy + optional Freshdesk webhook) and the polling worker.
-# Copy .env.example to .env and fill in keys. The audit log is append-only JSONL
-# (not SQLite); both services write it under the `audit` volume at /data.
+# One command: cp .env.example .env && docker compose up --build
+#   api     supervision API + review dashboard (http://localhost:8080/ui) + OpenAI-compatible proxy
+#   worker  optional Freshdesk worker (docker compose --profile freshdesk up)
+# Audit log, sessions and the review queue live in SQLite on the "data" volume (/data/sopguard.db).
 services:
   api:
     build: .
+    image: sopguard:local
     ports: ["8080:8080"]
     env_file:
       - path: .env
@@ -12,7 +14,13 @@ services:
       SOPGUARD_JUDGE_LLM: ${SOPGUARD_JUDGE_LLM:-fake}
       SOPGUARD_AGENT_LLM: ${SOPGUARD_AGENT_LLM:-gemini:gemini-3-flash-preview,groq:openai/gpt-oss-120b}
       SOPGUARD_UPSTREAM: ${SOPGUARD_UPSTREAM:-https://api.groq.com/openai/v1}
-      SOPGUARD_AUDIT: /data/audit.jsonl
+      SOPGUARD_DB: /data/sopguard.db
+      SOPGUARD_API_KEYS: ${SOPGUARD_API_KEYS:-}
+      SOPGUARD_REVIEWER_KEYS: ${SOPGUARD_REVIEWER_KEYS:-}
+      SOPGUARD_MODE: ${SOPGUARD_MODE:-enforce}
+      SOPGUARD_ESCALATION_WEBHOOK: ${SOPGUARD_ESCALATION_WEBHOOK:-}
+      SOPGUARD_ESCALATION_WEBHOOK_FORMAT: ${SOPGUARD_ESCALATION_WEBHOOK_FORMAT:-json}
+      SOPGUARD_PUBLIC_URL: ${SOPGUARD_PUBLIC_URL:-http://localhost:8080}
       SOPGUARD_WEBHOOK_TOKEN: ${SOPGUARD_WEBHOOK_TOKEN:-}
       SOPGUARD_DRY_RUN: ${SOPGUARD_DRY_RUN:-}
       FRESHDESK_DOMAIN: ${FRESHDESK_DOMAIN:-}
@@ -20,19 +28,19 @@ services:
       FRESHDESK_ESCALATION_GROUP_ID: ${FRESHDESK_ESCALATION_GROUP_ID:-}
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
       GROQ_API_KEY: ${GROQ_API_KEY:-}
-    command: ["uvicorn", "sopguard.api:app_from_env", "--factory", "--host", "0.0.0.0", "--port", "8080"]
-    volumes: ["audit:/data"]
+    volumes: ["data:/data"]
     restart: unless-stopped
 
   worker:
-    build: .
+    image: sopguard:local
+    profiles: ["freshdesk"]
+    depends_on: [api]
     env_file:
       - path: .env
         required: false
     environment:
       SOPGUARD_JUDGE_LLM: ${SOPGUARD_JUDGE_LLM:-gemini:gemini-3-flash-preview,groq:openai/gpt-oss-120b}
       SOPGUARD_AGENT_LLM: ${SOPGUARD_AGENT_LLM:-gemini:gemini-3-flash-preview,groq:openai/gpt-oss-120b}
-      SOPGUARD_AUDIT: /data/audit-freshdesk.jsonl
       SOPGUARD_DRY_RUN: ${SOPGUARD_DRY_RUN:-}
       FRESHDESK_DOMAIN: ${FRESHDESK_DOMAIN:-}
       FRESHDESK_API_KEY: ${FRESHDESK_API_KEY:-}
@@ -47,10 +55,10 @@ services:
       - /app/policies/freshdesk_support_sop.md
       - --audit
       - /data/audit-freshdesk.jsonl
-    volumes: ["audit:/data"]
+    volumes: ["data:/data"]
     healthcheck:
       disable: true
     restart: unless-stopped
 
 volumes:
-  audit: {}
+  data: {}

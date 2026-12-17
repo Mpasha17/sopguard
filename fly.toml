@@ -21,6 +21,7 @@ primary_region = "iad"
 
 [env]
   SOPGUARD_AUDIT = "/data/audit.jsonl"
+  SOPGUARD_DB = "/data/sopguard.db"
   SOPGUARD_JUDGE_LLM = "gemini:gemini-3-flash-preview,groq:openai/gpt-oss-120b"
   SOPGUARD_AGENT_LLM = "gemini:gemini-3-flash-preview,groq:openai/gpt-oss-120b"
   SOPGUARD_UPSTREAM = "https://api.groq.com/openai/v1"

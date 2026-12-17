@@ -23,6 +23,10 @@ services:
         value: https://api.groq.com/openai/v1
       - key: SOPGUARD_AUDIT
         value: /data/audit.jsonl
+      - key: SOPGUARD_DB
+        value: /data/sopguard.db
+      - key: SOPGUARD_API_KEYS
+        sync: false
       - key: SOPGUARD_WEBHOOK_TOKEN
         generateValue: true
       - key: SOPGUARD_DRY_RUN
